@@ -10,6 +10,12 @@
 #include <algorithm>
 #include <unistd.h>
 
+/**
+ * @brief 构造 FileServer
+ * @param root_dir 文件根目录路径
+ *
+ * 确保 root_dir 以 '/' 结尾，便于后续路径拼接。
+ */
 FileServer::FileServer(const std::string& root_dir)
     : root_dir_(root_dir)
 {
@@ -17,12 +23,22 @@ FileServer::FileServer(const std::string& root_dir)
         root_dir_.push_back('/');
 }
 
+/**
+ * @brief 检查请求路径是否安全（禁止路径穿越）
+ * @param path URL 路径
+ * @return true 安全，false 包含 ".." 或为空
+ */
 bool FileServer::is_path_safe(const std::string& path) const {
     if (path.find("..") != std::string::npos) return false;
     if (path.empty()) return false;
     return true;
 }
 
+/**
+ * @brief 将 URI 路径解析为本地文件系统路径
+ * @param uri_path 请求的 URI（如 "/subdir/file.txt"）
+ * @return 完整的本地路径（如 "/var/webroot/subdir/file.txt"）
+ */
 std::string FileServer::resolve_path(const std::string& uri_path) const {
     std::string rel = uri_path;
     if (!rel.empty() && rel.front() == '/')
@@ -30,6 +46,12 @@ std::string FileServer::resolve_path(const std::string& uri_path) const {
     return root_dir_ + rel;
 }
 
+/**
+ * @brief 以二进制方式读取文件全部内容
+ * @param file_path 本地文件路径
+ * @param content   [out] 读取到的文件内容
+ * @return true 读取成功，false 文件不存在或读取失败
+ */
 bool FileServer::read_file(const std::string& file_path,
                             std::string& content) const
 {
@@ -45,6 +67,15 @@ bool FileServer::read_file(const std::string& file_path,
     return file.good() || file.eof();
 }
 
+/**
+ * @brief 生成目录索引的 HTML 页面
+ * @param dir_path 本地目录路径
+ * @param uri_path 对应的 URI 路径（用于生成链接）
+ * @return 完整的 HTML 页面字符串，目录打开失败返回空字符串
+ *
+ * 页面包括 ".." 父目录链接、子目录（粗体）和文件，按名称排序，
+ * 每项显示大小和最后修改时间。
+ */
 std::string FileServer::render_directory_listing(
     const std::string& dir_path,
     const std::string& uri_path) const
@@ -135,6 +166,18 @@ std::string FileServer::render_directory_listing(
     return html.str();
 }
 
+/**
+ * @brief 处理 HTTP 文件请求
+ * @param req 已解析的 HTTP 请求
+ * @return HTTP 响应
+ *
+ * 处理逻辑：
+ *   1. 路径安全检查
+ *   2. 解析为本地路径
+ *   3. 若为目录 → 生成目录索引页面
+ *   4. 若为文件 → 读取文件内容并设置 MIME 类型
+ *   5. 不存在 → 404
+ */
 HttpResponse FileServer::handle(const HttpRequest& req) const {
     if (!is_path_safe(req.path)) {
         return HttpResponse::not_found("Invalid path");

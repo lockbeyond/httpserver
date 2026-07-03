@@ -1,14 +1,13 @@
 #include "sched.hpp"
 #include "http.hpp"
 #include "file_server.hpp"
-#include "auth.hpp"
+
 #include "logger.hpp"
 
 #include <csignal>
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <sstream>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -24,6 +23,10 @@ static volatile bool g_running = true;
 static Logger*       g_logger  = nullptr;
 static int           g_listen_fd = -1;
 
+/**
+ * @brief 信号处理函数：设置退出标志并关闭监听 socket
+ * @param signum 信号编号（未使用）
+ */
 static void handle_signal(int) {
     g_running = false;
     if (g_listen_fd >= 0) ::close(g_listen_fd);
@@ -31,6 +34,9 @@ static void handle_signal(int) {
     if (g_logger) g_logger->info("Received signal, shutting down...");
 }
 
+/**
+ * @brief 注册信号处理器：SIGINT/SIGTERM 优雅退出，忽略 SIGPIPE
+ */
 static void setup_signal_handlers() {
     struct sigaction sa;
     std::memset(&sa, 0, sizeof(sa));
@@ -42,14 +48,18 @@ static void setup_signal_handlers() {
 
 // ============= 配置 =============
 struct ServerConfig {
-    int         port      = 8080;
-    std::string root_dir  = "./webroot";
-    std::string log_file  = "server.log";
-    std::string username  = "admin";
-    std::string password  = "admin123";
-    std::string bind_addr = "0.0.0.0";
+    int         port      = 8080;   ///< 监听端口
+    std::string root_dir  = "./webroot";  ///< 文件根目录
+    std::string log_file  = "server.log"; ///< 日志文件路径
+    std::string bind_addr = "0.0.0.0";    ///< 绑定地址
 };
 
+/**
+ * @brief 解析命令行参数，构造服务器配置
+ * @param argc 参数个数
+ * @param argv 参数数组
+ * @return 解析后的 ServerConfig 结构体
+ */
 static ServerConfig parse_args(int argc, char* argv[]) {
     ServerConfig cfg;
     for (int i = 1; i < argc; ++i) {
@@ -61,16 +71,12 @@ static ServerConfig parse_args(int argc, char* argv[]) {
         if (arg == "--port" || arg == "-p")       cfg.port = std::stoi(next());
         else if (arg == "--root" || arg == "-r")  cfg.root_dir = next();
         else if (arg == "--log" || arg == "-l")   cfg.log_file = next();
-        else if (arg == "--user" || arg == "-u")  cfg.username = next();
-        else if (arg == "--password" || arg == "-P") cfg.password = next();
         else if (arg == "--bind" || arg == "-b")  cfg.bind_addr = next();
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: " << argv[0] << " [options]\n"
                       << "  --port, -p    <port>   Server port (default: 8080)\n"
                       << "  --root, -r    <path>   Web root directory (default: ./webroot)\n"
                       << "  --log, -l     <file>   Log file path (default: server.log)\n"
-                      << "  --user, -u    <name>   Login username (default: admin)\n"
-                      << "  --password, -P <pass>  Login password (default: admin123)\n"
                       << "  --bind, -b    <addr>   Bind address (default: 0.0.0.0)\n"
                       << "  --help, -h             Show this help\n";
             std::exit(0);
@@ -79,6 +85,11 @@ static ServerConfig parse_args(int argc, char* argv[]) {
     return cfg;
 }
 
+/**
+ * @brief 通过 socket fd 获取客户端 IP 地址
+ * @param fd 客户端 socket 文件描述符
+ * @return IP 字符串，获取失败返回 "unknown"
+ */
 static std::string get_client_ip(int fd) {
     struct sockaddr_in addr;
     socklen_t addrlen = sizeof(addr);
@@ -90,90 +101,62 @@ static std::string get_client_ip(int fd) {
     return "unknown";
 }
 
-// ============= 内置登录页面 fallback =============
-static std::string builtin_login_page() {
-    return R"(<!DOCTYPE html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>登录</title><style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);height:100vh;
-display:flex;align-items:center;justify-content:center}
-.login-card{background:#fff;border-radius:12px;padding:40px;width:360px;
-box-shadow:0 20px 60px rgba(0,0,0,0.3)}
-.login-card h1{text-align:center;color:#333;margin-bottom:8px;font-size:24px}
-.login-card .subtitle{text-align:center;color:#888;margin-bottom:30px;font-size:14px}
-.form-group{margin-bottom:20px}
-.form-group label{display:block;margin-bottom:6px;color:#555;font-size:14px;font-weight:500}
-.form-group input{width:100%;padding:12px 16px;border:2px solid #e1e1e1;
-border-radius:8px;font-size:15px;transition:border-color .2s;outline:none}
-.form-group input:focus{border-color:#667eea}
-.btn-login{width:100%;padding:12px;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);
-color:#fff;border:none;border-radius:8px;font-size:16px;cursor:pointer;transition:opacity .2s}
-.btn-login:hover{opacity:0.9}
-.error-msg{background:#fff0f0;color:#d32f2f;padding:10px;border-radius:6px;
-margin-bottom:20px;text-align:center;font-size:14px;border:1px solid #ffcdd2;display:none}
-</style></head><body>
-<div class="login-card"><h1>文件服务器</h1><p class="subtitle">请输入用户名和密码登录</p>
-<div class="error-msg" id="error"></div>
-<form method="post" action="/login">
-<div class="form-group"><label for="username">用户名</label>
-<input type="text" id="username" name="username" placeholder="请输入用户名" required autofocus></div>
-<div class="form-group"><label for="password">密码</label>
-<input type="password" id="password" name="password" placeholder="请输入密码" required></div>
-<button type="submit" class="btn-login">登 录</button>
-</form><p style="margin-top:20px;font-size:12px;color:#999;text-align:center">HTTP 文件服务器</p>
-</div><script>
-(function(){var p=new URLSearchParams(window.location.search);
-if(p.get('error')){document.getElementById('error').textContent='用户名或密码错误';
-document.getElementById('error').style.display='block'}})();
-</script></body></html>)";
-}
-
-// ============= 读取文件内容 =============
-static std::string read_file_content(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return "";
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    return ss.str();
-}
-
 // ============= Connection 状态机 =============
+/**
+ * @brief 客户端连接状态机
+ *
+ * 管理单个 HTTP 连接的完整生命周期：
+ *   READING  →  读取请求  →  handle_request()
+ *   WRITING  →  发送响应  →  完成或 EPOLLOUT
+ *   DONE     →  由 tick 回调清理
+ */
 class Connection {
 public:
-    enum State { READING, WRITING, DONE };
+    enum State { READING, WRITING, DONE };  ///< 连接状态
 
-    EventLoop*   loop;
-    Auth*        auth;
-    FileServer*  file_server;
-    Logger*      logger;
+    EventLoop*   loop;          ///< 所属事件循环
+    FileServer*  file_server;   ///< 文件服务
+    Logger*      logger;        ///< 日志系统
 
-    int          fd;
-    std::string  client_ip;
-    State        state = READING;
+    int          fd;            ///< 客户端 socket fd
+    std::string  client_ip;     ///< 客户端 IP 地址
+    State        state = READING;  ///< 当前状态
 
-    // 读
+    /// 接收缓冲区
     std::string  read_buf;
 
-    // 写
+    /// 发送缓冲区
     std::string  resp_str;
-    size_t       write_off = 0;
+    size_t       write_off = 0; ///< 已写入字节数
 
-    Connection(EventLoop* l, Auth* a, FileServer* f, Logger* lg,
+    /**
+     * @brief 构造 Connection 对象
+     * @param l  事件循环指针
+     * @param f  文件服务器指针
+     * @param lg 日志器指针
+     * @param fd 客户端 socket
+     * @param ip 客户端 IP
+     */
+    Connection(EventLoop* l, FileServer* f, Logger* lg,
                int fd, std::string ip)
-        : loop(l), auth(a), file_server(f), logger(lg),
+        : loop(l), file_server(f), logger(lg),
           fd(fd), client_ip(std::move(ip)) {}
 
-    /// 开始读取 HTTP 请求
+    /**
+     * @brief 开始读取 HTTP 请求（注册 EPOLLIN 事件）
+     */
     void start_read() {
         state = READING;
         loop->watch(fd, EPOLLIN,
             [this](uint32_t events) { on_readable(events); });
     }
 
-    /// 切换到写入模式
+    /**
+     * @brief 切换到写入模式，发送 HTTP 响应
+     * @param response 完整的 HTTP 响应字符串
+     *
+     * 优先尝试一次性写入；若内核缓冲区满则注册 EPOLLOUT 分批发送。
+     */
     void start_write(std::string response) {
         state = WRITING;
         resp_str = std::move(response);
@@ -198,6 +181,12 @@ public:
     }
 
 private:
+    /**
+     * @brief EPOLLIN 回调：逐步读取 HTTP 请求数据
+     * @param events epoll 事件掩码
+     *
+     * 循环读取直到收到 \r\n\r\n 头部结束标记，然后调用 handle_request()。
+     */
     void on_readable(uint32_t events) {
         if (events & (EPOLLERR | EPOLLHUP)) { state = DONE; return; }
 
@@ -224,6 +213,12 @@ private:
         }
     }
 
+    /**
+     * @brief EPOLLOUT 回调：分批发送响应数据
+     * @param events epoll 事件掩码
+     *
+     * 循环写入直到所有数据发送完毕或写缓冲区满。
+     */
     void on_writable(uint32_t events) {
         if (events & (EPOLLERR | EPOLLHUP)) { state = DONE; return; }
 
@@ -242,6 +237,11 @@ private:
         state = DONE;
     }
 
+    /**
+     * @brief 解析接收缓冲区并处理 HTTP 请求
+     *
+     * 调用 parse_http_request() 解析请求，然后交由 FileServer 处理。
+     */
     void handle_request() {
         HttpRequest req = parse_http_request(
             read_buf.data(), read_buf.size());
@@ -251,59 +251,7 @@ private:
             return;
         }
 
-        // --- POST /login ---
-        if (req.path == "/login" && req.method == "POST") {
-            auto form = req.parse_form();
-            std::string token = auth->try_login(
-                form["username"], form["password"]);
-            if (token.empty()) {
-                auto resp = HttpResponse::redirect("/login?error=1");
-                logger->log(client_ip, "LOGIN_FAIL", "/login", 302);
-                start_write(resp.to_string());
-            } else {
-                auto resp = HttpResponse::redirect("/");
-                resp.set_cookie("session", token, 3600);
-                logger->log(client_ip, "LOGIN_OK",
-                            "user=" + form["username"], 302);
-                start_write(resp.to_string());
-            }
-            return;
-        }
-
-        // --- GET /logout ---
-        if (req.path == "/logout") {
-            std::string token = req.cookie("session");
-            if (!token.empty()) auth->logout(token);
-            auto resp = HttpResponse::redirect("/login");
-            resp.set_cookie("session", "", 0, "/");
-            logger->log(client_ip, "LOGOUT", "/logout", 302);
-            start_write(resp.to_string());
-            return;
-        }
-
-        // --- GET /login ---
-        if (req.path == "/login") {
-            std::string page = read_file_content("webroot/login.html");
-            if (page.empty()) page = builtin_login_page();
-            HttpResponse resp;
-            resp.status_code = 200;
-            resp.status_text = "OK";
-            resp.headers["Content-Type"] = "text/html; charset=utf-8";
-            resp.body = std::move(page);
-            logger->log(client_ip, req.method, req.path, 200);
-            start_write(resp.to_string());
-            return;
-        }
-
-        // --- 其他路径：检查认证 ---
-        if (!auth->is_authenticated(req)) {
-            auto resp = HttpResponse::redirect("/login");
-            logger->log(client_ip, req.method, req.path, 302);
-            start_write(resp.to_string());
-            return;
-        }
-
-        // --- 已认证：文件服务 ---
+        // --- 文件服务 ---
         HttpResponse resp = file_server->handle(req);
         logger->log(client_ip, req.method, req.path, resp.status_code);
         start_write(resp.to_string());
@@ -311,15 +259,26 @@ private:
 };
 
 // ============= 主函数 =============
+/**
+ * @brief 程序入口
+ * @param argc 参数个数
+ * @param argv 参数数组
+ * @return 0 正常退出，1 异常退出
+ *
+ * 启动流程：
+ *   1. 解析命令行参数
+ *   2. 注册信号处理器
+ *   3. 创建 Logger、FileServer 实例
+ *   4. 创建并绑定监听 socket
+ *   5. 进入 epoll 事件循环，接受连接并处理请求
+ *   6. 收到信号后优雅关闭
+ */
 int main(int argc, char* argv[]) {
     auto cfg = parse_args(argc, argv);
     setup_signal_handlers();
 
     Logger logger(cfg.log_file);
     g_logger = &logger;
-
-    Auth auth(3600);
-    auth.set_credentials(cfg.username, cfg.password);
 
     FileServer file_server(cfg.root_dir);
 
@@ -354,7 +313,6 @@ int main(int argc, char* argv[]) {
 
     logger.info("Server started on " + cfg.bind_addr + ":" + std::to_string(cfg.port));
     logger.info("Web root: " + cfg.root_dir);
-    logger.info("Login: " + cfg.username + " / " + cfg.password);
 
     // ========== 事件循环 ==========
     try {
@@ -379,9 +337,9 @@ int main(int argc, char* argv[]) {
                         break;
                     }
 
-                    auto conn = std::make_unique<Connection>(
-                        &loop, &auth, &file_server, &logger,
-                        fd, get_client_ip(fd));
+                    auto conn = std::unique_ptr<Connection>(new Connection(
+                        &loop, &file_server, &logger,
+                        fd, get_client_ip(fd)));
                     conn->start_read();
                     conns[fd] = std::move(conn);
                 }
@@ -391,8 +349,8 @@ int main(int argc, char* argv[]) {
         std::vector<int> to_remove;
         loop.set_tick_cb([&]() {
             to_remove.clear();
-            for (const auto& [fd, c] : conns) {
-                if (c->state == Connection::DONE) to_remove.push_back(fd);
+            for (const auto& pair : conns) {
+                if (pair.second->state == Connection::DONE) to_remove.push_back(pair.first);
             }
             for (int fd : to_remove) {
                 conns[fd]->loop->unwatch(fd);
@@ -406,9 +364,9 @@ int main(int argc, char* argv[]) {
         loop.run();
 
         // 清理
-        for (auto& [fd, c] : conns) {
-            c->loop->unwatch(fd);
-            ::close(fd);
+        for (auto& pair : conns) {
+            pair.second->loop->unwatch(pair.first);
+            ::close(pair.first);
         }
         conns.clear();
 

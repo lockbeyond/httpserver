@@ -8,6 +8,11 @@
 
 // ============= HttpRequest =============
 
+/**
+ * @brief 从 Cookie 头部提取指定名称的值
+ * @param name Cookie 键名
+ * @return 对应的值，不存在返回空字符串
+ */
 std::string HttpRequest::cookie(const std::string& name) const {
     auto it = headers.find("Cookie");
     if (it == headers.end()) return {};
@@ -26,6 +31,10 @@ std::string HttpRequest::cookie(const std::string& name) const {
     return cookie_str.substr(pos, end - pos);
 }
 
+/**
+ * @brief 解析 application/x-www-form-urlencoded 格式的 POST 请求体
+ * @return key-value 映射表
+ */
 std::unordered_map<std::string, std::string> HttpRequest::parse_form() const {
     std::unordered_map<std::string, std::string> result;
     std::string content_type;
@@ -55,6 +64,13 @@ std::unordered_map<std::string, std::string> HttpRequest::parse_form() const {
 
 // ============= HttpResponse =============
 
+/**
+ * @brief 设置 Set-Cookie 响应头部
+ * @param name       Cookie 键名
+ * @param value      Cookie 值
+ * @param max_age_sec 过期时间（秒）
+ * @param path       Cookie 作用路径
+ */
 void HttpResponse::set_cookie(const std::string& name, const std::string& value,
                                int max_age_sec, const std::string& path) {
     char buf[512];
@@ -64,6 +80,12 @@ void HttpResponse::set_cookie(const std::string& name, const std::string& value,
     headers["Set-Cookie"] = buf;
 }
 
+/**
+ * @brief 将 HttpResponse 序列化为完整的 HTTP 响应字符串
+ * @return HTTP 协议格式的响应
+ *
+ * 自动补全 Content-Type（默认 text/html）和 Content-Length 头部。
+ */
 std::string HttpResponse::to_string() const {
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status_code << " " << status_text << "\r\n";
@@ -71,7 +93,8 @@ std::string HttpResponse::to_string() const {
     // Content-Type 和 Content-Length 如果没有设置则自动补
     bool has_content_type = false;
     bool has_content_length = false;
-    for (const auto& [k, v] : headers) {
+    for (const auto& h : headers) {
+        const std::string& k = h.first;
         std::string key_lower = k;
         std::transform(key_lower.begin(), key_lower.end(), key_lower.begin(),
                        [](unsigned char c) { return std::tolower(c); });
@@ -84,8 +107,8 @@ std::string HttpResponse::to_string() const {
     if (!has_content_length)
         oss << "Content-Length: " << body.size() << "\r\n";
 
-    for (const auto& [k, v] : headers)
-        oss << k << ": " << v << "\r\n";
+    for (const auto& h : headers)
+        oss << h.first << ": " << h.second << "\r\n";
 
     oss << "Connection: close\r\n";
     oss << "\r\n";
@@ -93,6 +116,11 @@ std::string HttpResponse::to_string() const {
     return oss.str();
 }
 
+/**
+ * @brief 构造 302 重定向响应
+ * @param location 目标 URL
+ * @return 重定向响应
+ */
 HttpResponse HttpResponse::redirect(const std::string& location) {
     HttpResponse resp;
     resp.status_code = 302;
@@ -102,6 +130,11 @@ HttpResponse HttpResponse::redirect(const std::string& location) {
     return resp;
 }
 
+/**
+ * @brief 构造 404 Not Found 响应
+ * @param path 请求的路径（用于提示信息）
+ * @return 404 响应
+ */
 HttpResponse HttpResponse::not_found(const std::string& path) {
     HttpResponse resp;
     resp.status_code = 404;
@@ -110,6 +143,11 @@ HttpResponse HttpResponse::not_found(const std::string& path) {
     return resp;
 }
 
+/**
+ * @brief 构造 500 Internal Server Error 响应
+ * @param msg 错误描述
+ * @return 500 响应
+ */
 HttpResponse HttpResponse::server_error(const std::string& msg) {
     HttpResponse resp;
     resp.status_code = 500;
@@ -120,6 +158,14 @@ HttpResponse HttpResponse::server_error(const std::string& msg) {
 
 // ============= HTTP 请求解析 =============
 
+/**
+ * @brief 解析原始 HTTP 请求数据
+ * @param data 请求数据缓冲区
+ * @param len  数据长度
+ * @return 解析后的 HttpRequest 结构体
+ *
+ * 按顺序解析：请求行（方法、路径、版本）→ 头部字段 → 空行 → 请求体。
+ */
 HttpRequest parse_http_request(const char* data, size_t len) {
     HttpRequest req;
     if (!data || len == 0) return req;
@@ -179,6 +225,11 @@ HttpRequest parse_http_request(const char* data, size_t len) {
 
 // ============= URL 解码 =============
 
+/**
+ * @brief URL 解码：将 %XX 还原为原始字符，将 + 还原为空格
+ * @param encoded 编码后的 URL 字符串
+ * @return 解码后的字符串
+ */
 std::string url_decode(const std::string& encoded) {
     std::string result;
     result.reserve(encoded.size());
@@ -204,6 +255,11 @@ std::string url_decode(const std::string& encoded) {
 
 // ============= MIME 类型 =============
 
+/**
+ * @brief 从文件路径中提取小写扩展名（如 ".html"）
+ * @param path 文件路径
+ * @return 扩展名字符串，无扩展名返回空字符串
+ */
 std::string get_file_extension(const std::string& path) {
     size_t dot = path.rfind('.');
     if (dot == std::string::npos) return "";
@@ -213,6 +269,11 @@ std::string get_file_extension(const std::string& path) {
     return ext;
 }
 
+/**
+ * @brief 根据文件扩展名返回对应的 MIME 类型
+ * @param ext 小写扩展名（含 "."，如 ".html"）
+ * @return MIME 类型字符串，未知类型返回 "application/octet-stream"
+ */
 std::string mime_type(const std::string& ext) {
     static const std::unordered_map<std::string, std::string> mime_map = {
         {".html", "text/html; charset=utf-8"},

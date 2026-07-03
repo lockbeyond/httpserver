@@ -12,7 +12,3 @@ root = ./webroot
 
 # 日志文件路径
 log = server.log
-
-# 登录凭据
-username = admin
-password = admin123

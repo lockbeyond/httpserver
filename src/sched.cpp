@@ -7,6 +7,10 @@
 
 thread_local EventLoop* EventLoop::current_ = nullptr;
 
+/**
+ * @brief 构造 EventLoop，创建 epoll 实例
+ * @throw std::system_error epoll_create1 失败时抛出
+ */
 EventLoop::EventLoop() {
     epoll_fd_ = ::epoll_create1(0);
     if (epoll_fd_ < 0) {
@@ -15,10 +19,19 @@ EventLoop::EventLoop() {
     }
 }
 
+/**
+ * @brief 析构，关闭 epoll 文件描述符
+ */
 EventLoop::~EventLoop() {
     ::close(epoll_fd_);
 }
 
+/**
+ * @brief 启动事件循环
+ *
+ * 循环调用 epoll_wait（超时 100ms），处理就绪事件，
+ * 每轮结束后调用 tick 回调。调用 stop() 可退出循环。
+ */
 void EventLoop::run() {
     current_ = this;
 
@@ -44,6 +57,12 @@ void EventLoop::run() {
     }
 }
 
+/**
+ * @brief 注册 fd 的事件监听
+ * @param fd     目标文件描述符
+ * @param events epoll 事件掩码（EPOLLIN / EPOLLOUT 等）
+ * @param cb     事件到达时的回调函数
+ */
 void EventLoop::watch(int fd, uint32_t events, EventCb cb) {
     if (!cb) return; // 不允许空回调
 
@@ -65,12 +84,21 @@ void EventLoop::watch(int fd, uint32_t events, EventCb cb) {
     }
 }
 
+/**
+ * @brief 移除 fd 的事件监听
+ * @param fd 目标文件描述符
+ */
 void EventLoop::unwatch(int fd) {
     callbacks_.erase(fd);
     // 即使 fd 已关闭，epoll 也会自动清理
     ::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
 }
 
+/**
+ * @brief 修改 fd 监听的事件类型
+ * @param fd     目标文件描述符
+ * @param events 新的事件掩码
+ */
 void EventLoop::set_events(int fd, uint32_t events) {
     auto it = callbacks_.find(fd);
     if (it == callbacks_.end()) return;
