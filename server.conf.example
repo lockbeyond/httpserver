@@ -1,0 +1,18 @@
+# HTTP 文件服务器配置文件
+# 可以通过命令行参数覆盖这些设置
+
+# 监听端口
+port = 8080
+
+# 绑定地址（0.0.0.0 监听所有网络接口）
+bind = 0.0.0.0
+
+# 文件根目录
+root = ./webroot
+
+# 日志文件路径
+log = server.log
+
+# 登录凭据
+username = admin
+password = admin123

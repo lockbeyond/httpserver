@@ -1,0 +1,8 @@
+Hello from HTTP File Server! 🎉
+
+This file was served using our custom epoll + coroutine architecture.
+If you can read this, the server is working correctly.
+
+- Date: 2026-07-01
+- Architecture: Coroutine + epoll
+- Language: C++ with ucontext
